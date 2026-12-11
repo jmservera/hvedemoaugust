@@ -8,6 +8,9 @@ This repository includes a shared Copilot canvas extension for teammates who
 prefer guided forms and document navigation over an IDE. In the Copilot app,
 ask **"Open the product-owner-workspace canvas with workspaceId product"**.
 After adding or updating the extension, reload extensions first.
+The canvas is discovered without starting the extension; opening it activates
+the provider. Open panels reconnect after an extension reload and retain their
+session-scoped workspace drafts.
 
 1. Set your workspace name and product outcome.
 2. Open **Confluence & sources** and choose **Use app connection**. The canvas

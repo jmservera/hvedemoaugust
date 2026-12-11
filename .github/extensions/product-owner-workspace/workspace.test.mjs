@@ -3,12 +3,56 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerHooks } from "node:module";
 import { WorkspaceStore, initialState, saveWorkspace, createJob, completeJob, interruptJob, taskPrompt, confluenceUrl, digest } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
 
 const source = { title: "Meeting evidence", url: "https://example.atlassian.net/wiki/spaces/PROD/pages/123", pageId: "123", version: 2, kind: "transcript" };
 const configured = () => ({ ...initialState("test"), confluenceUrl: source.url });
 const finish = (state, job, input = {}) => completeJob(state, { jobId: job.id, status: "completed", summary: "Verified evidence", ...input });
+
+test("canvas rehydration works before joinSession resolves and reports unavailable storage", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "product-lifecycle-"));
+    const key = Symbol.for("product-workspace-sdk-test");
+    const sdk = `data:text/javascript,${encodeURIComponent(`
+        export const createCanvas = (options) => options;
+        export class CanvasError extends Error {
+            constructor(code, message) { super(message); this.code = code; }
+        }
+        export const joinSession = (options) => globalThis[Symbol.for("product-workspace-sdk-test")](options);
+    `)}`;
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            if (["@github/copilot-sdk/extension", "@microsoft/copilot-sdk/extension"].includes(specifier)) {
+                return { url: sdk, shortCircuit: true };
+            }
+            return nextResolve(specifier, context);
+        },
+    });
+    t.after(async () => {
+        hooks.deregister();
+        delete globalThis[key];
+        await rm(root, { recursive: true, force: true });
+    });
+    await new WorkspaceStore(root).update("test", (state) => { state.name = "Preserved draft"; });
+    globalThis[key] = async (options) => {
+        const [canvas] = options.canvases.definitions ?? options.canvases;
+        const session = { workspacePath: root };
+        const ctx = { session, input: { workspaceId: "test" }, instanceId: "rehydrated" };
+        try {
+            const opened = await canvas.open(ctx);
+            assert.equal((await fetch(opened.url)).status, 200);
+            const read = canvas.actions.find((action) => action.name === "get_workspace");
+            assert.equal((await read.handler(ctx)).name, "Preserved draft");
+            await assert.rejects(canvas.open({ ...ctx, instanceId: "missing-storage", session: {} }),
+                (error) => error.code === "workspace_storage_unavailable" && /storage is unavailable/.test(error.message));
+        } finally {
+            await canvas.onClose(ctx);
+        }
+        return session;
+    };
+    await import("./extension.mjs?lifecycle-test");
+});
 
 test("only stable safe workspace IDs and HTTPS Confluence URLs are accepted", () => {
     const store = new WorkspaceStore(tmpdir());
